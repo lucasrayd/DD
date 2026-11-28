@@ -1,5 +1,5 @@
 {
-  "total": 16,
+  "total": 17,
   "antecedentes": [
     {
       "nome": "Acólito",
@@ -60,6 +60,18 @@
       "idiomas_opcoes": ["Língua de Sinais Comum", "Dracônico", "Anão", "Élfico", "Gigante", "Gnômico", "Goblin", "Pequenino", "Orc"],
       "equipamento": "*Escolha A ou B:* (A) Kit de Falsificação, Fantasia, Roupas Finas, 15 PO; ou (B) 50 PO",
       "descricao": "Assim que você atingiu a idade para pedir uma cerveja, escolheu seu banquinho favorito em cada taverna a quinze quilômetros de onde nasceu. Ao percorrer o circuito de bares e botequins, aprendeu a lidar com os infelizes em busca de mentiras reconfortantes — talvez uma poção falsa ou registros de ancestralidade forjados."
+    },
+    {
+      "nome": "Cozinheiro de Estalagem",
+      "valores_atributo": "Força, Constituição, Carisma",
+      "talento": "Atacante Selvagem (veja o capítulo 5)",
+      "pericias": "Intuição, Sobrevivência",
+      "ferramentas": "Utensílios de Cozinheiro",
+      "idiomas_obrigatorios": ["Comum"],
+      "idiomas_adicionais": 2,
+      "idiomas_opcoes": ["Língua de Sinais Comum", "Dracônico", "Anão", "Élfico", "Gigante", "Gnômico", "Goblin", "Pequenino", "Orc", "Celestial"],
+      "equipamento": "*Escolha A ou B:* (A) Utensílios de Cozinheiro, Roupas Comuns, Avental, Frigideira Reforçada (Escudo), 15 PO; ou (B) 50 PO",
+      "descricao": "Você passou boa parte da vida trabalhando em uma estalagem, aprendendo a preparar refeições, atender viajantes e manter uma cozinha funcionando. O trabalho exigia força, resistência e disposição, enquanto o contato diário com diferentes pessoas ensinou você a lidar com situações inesperadas."
     },
     {
       "nome": "Criminoso",
