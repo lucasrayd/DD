@@ -3,10 +3,13 @@
 // Extraido de site/js/pages/sheet.js sem alteracao de comportamento.
 // ============================================================
 import { ATRIBUTOS_KEYS, ATRIBUTOS_NOMES } from '../dados-classes.js';
-import { baixarArquivo, bonusProficiencia, calcBonusPericia, calcCA, calcIntuicaoPassiva, calcInvestigacaoPassiva, calcMod, calcPercepcaoPassiva, calcSalvaguarda, conjuracoesPorClasse, fmtMod, getDeslocamento, removerMarcadoresDado, toast } from '../utils.js';
+import { baixarArquivo, bonusProficiencia, calcBonusPericia, calcCA, calcIntuicaoPassiva, calcInvestigacaoPassiva, calcMod, calcPercepcaoPassiva, calcSalvaguarda, conjuracoesPorClasse, fmtMod, getDeslocamento, getTamanho, removerMarcadoresDado, toast } from '../utils.js';
 import { forcaPrimordialAtiva, getDeslocamentoFinal, getModIniciativa, textoDadosExtrasIniciativa } from './combate.js';
-import { char, especiesCache, passivosTalentosCache } from './estado.js';
-import { classesDe } from '../regras-multiclasse.js';
+import { char, indiceMagiasCache, especiesCache, passivosTalentosCache } from './estado.js';
+import { reservasDeEspacos } from "./reservas-espacos.js";
+import { calcularAtaqueItem } from "./ataque-calculo.js";
+import { ehArmaDeAtaque, ehEscudoItem } from "../regras-ataque.js";
+import { classesDe, reservasDadosVida } from '../regras-multiclasse.js';
 import { comQuadrados, deslocamentoComQuadrados } from '../regras-distancia.js';
 import { atributoEfetivo } from '../regras-atributos.js';
 import { ehProficienteEmSalvaguarda } from '../regras-salvaguardas.js';
@@ -314,8 +317,13 @@ function _pdfCen(ctx, text, cx, yBaseline, font, size, color) {
 function _pdfFit(text, font, size, maxW) {
   let t = _sanitizePdfText(text);
   if (font.widthOfTextAtSize(t, size) <= maxW) return t;
-  while (t.length > 1 && font.widthOfTextAtSize(t + '…', size) > maxW) t = t.slice(0, -1);
-  return t + '…';
+  let inicio = 0, fim = t.length;
+  while (inicio < fim) {
+    const meio = Math.ceil((inicio + fim) / 2);
+    if (font.widthOfTextAtSize(t.slice(0, meio) + '…', size) <= maxW) inicio = meio;
+    else fim = meio - 1;
+  }
+  return t.slice(0, inicio) + '…';
 }
 /** Cabecalho de secao: faixa vinho com titulo branco. */
 function _pdfSecHead(ctx, titulo) {
@@ -489,10 +497,158 @@ function _fluirBlocos(ctx, blocos) {
   }
 }
 
+// Índices dos controles na ordem das anotações do modelo PT-BR de 2024.
+// Há campos sobrepostos no modelo. Nas tabelas, usamos o último de cada grupo.
+function preencherModelo(doc, font, dados, html) {
+  const mapa = new Map(doc.getForm().getFields().map(f => [f.ref.toString(), f]));
+  const paginas = doc.getPages().map(p => p.node.Annots().asArray().map(ref => mapa.get(ref.toString())));
+  if (paginas[0]?.length !== 128 || paginas[1]?.length !== 303)
+    throw new Error('Modelo de ficha incompatível');
+  const [frente, verso] = paginas;
+  function escrever(campos, id, valor) {
+    if (valor == null || valor === '') return;
+    const campo = campos[id];
+    const texto = _sanitizePdfText(String(valor)).replace(/\s+/g, ' ').trim();
+    const { width, height } = campo.acroField.getWidgets()[0].getRectangle();
+    const multiline = height > 32 && width > 80;
+    if (multiline) campo.enableMultiline();
+    const largura = width - 4;
+    const tamanho = multiline ? 9 : Math.max(6, Math.min(14, height * .72, (largura - 1) / Math.max(.1, font.widthOfTextAtSize(texto, 1))));
+    campo.setFontSize(tamanho);
+    // O texto integral das listas extensas segue no detalhamento.
+    const limite = multiline ? largura * Math.max(1, Math.floor((height - 4) / 13) - 1) : largura;
+    const maximo = campo.getMaxLength();
+    const resumo = maximo && texto.length > maximo ? texto.slice(0, maximo - 1) + '…' : texto;
+    campo.setText(_pdfFit(resumo, font, tamanho, limite));
+  }
+  const f = (id, v) => escrever(frente, id, v);
+  const v = (id, valor) => escrever(verso, id, valor);
+  const stats = Object.fromEntries(dados.stats.map(s => [s.label, s.value]));
+  const classes = classesDe(char);
+  const vida = reservasDadosVida(char);
+  const itens = (char.inventario || []).filter(i => !i.destruido && (i.quantidade ?? 1) > 0);
+  const especie = especiesCache?.especies?.find(e => e.nome === char.especie);
+  f(0, dados.nome); f(1, char.nivel); f(8, char.antecedente); f(10, char.xp ?? 0);
+  f(9, classes.map(c => classes.length > 1 ? c.classe + ' ' + c.nivel : c.classe).join(' / '));
+  f(17, char.especie); f(18, classes.map(c => c.subclasse).filter(Boolean).join(' / '));
+  f(5, vida.map(r => (r.total - r.disponiveis) + 'd' + r.faces).join('/'));
+  f(14, vida.map(r => r.total + 'd' + r.faces).join('/'));
+  f(6, char.pv_temporario ?? 0); f(15, char.pv_max); f(16, char.pv_atual);
+  f(7, stats.CA); f(20, stats.Iniciativa); f(21, stats['Deslocam.'].split(' (')[0]);
+  f(22, calcPercepcaoPassiva(char)); f(23, char.tamanho || (especie && getTamanho(especie.texto_completo || '')));
+  f(26, stats['Prof.']);
+  if (itens.some(i => i.equipado && ehEscudoItem(i))) frente[19].check();
+  if (char.inspiracao_heroica) frente[117].check();
+  for (let i = 0; i < 3; i++) {
+    if (i < char.morte_sucessos) frente[2+i].check();
+    if (i < char.morte_falhas) frente[11+i].check();
+  }
+  const attrs = { 'Força':[37,42,53], 'Destreza':[79,80,85], 'Constituição':[101,102,105],
+    'Inteligência':[24,25,27], 'Sabedoria':[77,78,81], 'Carisma':[103,104,107] };
+  for (const a of dados.atributos) { const [mod, valor] = attrs[a.nome]; f(mod,a.mod); f(valor,a.val); }
+  for (const s of dados.saves) { const id = attrs[s.nome][2]; f(id,s.bonus); if (s.prof) frente[id+1].check(); }
+  const pericias = { 'Arcanismo':29,'História':35,'Investigação':43,'Natureza':49,'Religião':51,
+    'Atletismo':67,'Intuição':83,'Lidar com Animais':87,'Medicina':91,'Percepção':95,'Sobrevivência':99,
+    'Acrobacia':89,'Furtividade':93,'Prestidigitação':97,'Atuação':111,'Enganação':113,'Intimidação':115,'Persuasão':118 };
+  for (const p of dados.pericias) { const id = pericias[p.nome]; f(id,p.bonus); if (p.prof || p.exp) frente[id+1].check(); }
+  const impresso = new DOMParser().parseFromString(html, 'text/html');
+  const nomes = (el, seletor) => Array.from(el.querySelectorAll(seletor), n => n.textContent.trim().replace(/\*$/, ''));
+  const armaduras = nomes(impresso,'.print-prof-armadura');
+  ['Leve','Média','Pesada','Escudo'].forEach((a,i) => { if (armaduras.includes(a)) frente[120+i].check(); });
+  f(124,nomes(impresso,'.print-prof-arma').join(', '));
+  f(125,[...(char.proficiencias_ferramentas || []), ...(char.proficiencias_instrumentos || [])].join(', '));
+  const armas = itens.filter(i => i.equipado && i.dados && ehArmaDeAtaque(i));
+  const linhasArma = [[31,32,33,34],[38,39,40,41],[45,46,47,48],[57,60,63,66],[69,70,71,72],[73,74,75,76]];
+  armas.slice(0,6).forEach((item,i) => {
+    const ataque = calcularAtaqueItem(item);
+    const [nome,bonus,dano,notas] = linhasArma[i];
+    f(nome,item.nome); f(bonus,fmtMod(ataque.bonusAtq)); f(dano,ataque.danoExibicao); f(notas,item.dados.propriedades);
+  });
+  const recursos = [], tracos = [], talentos = [], magias = [];
+  for (const sec of impresso.querySelectorAll('.print-section')) {
+    const titulo = sec.querySelector('.print-section-title')?.textContent || '';
+    const grupo = titulo.startsWith('Traços') ? tracos : titulo === 'Talentos' ? talentos : recursos;
+    grupo.push(...nomes(sec,'.print-feature-name'));
+    if (/^Truques$|^\d+º Círculo|^Livro das Sombras - Truques/.test(titulo))
+      for (const el of sec.querySelectorAll('.print-spell-name')) {
+        const nome = el.firstChild?.textContent.trim();
+        if (nome && !magias.some(m => m.nome === nome)) magias.push({nome,circulo:parseInt(titulo) || 0});
+      }
+  }
+  const meio = Math.ceil(recursos.length/2);
+  f(109,recursos.slice(0,meio).join(' • ')); f(110,recursos.slice(meio).join(' • '));
+  f(126,tracos.join(' • ')); f(127,talentos.join(' • '));
+  v(12,char.aparencia); v(67,[char.historia_personagem,char.personalidade,char.ideais,char.lacos,char.defeitos].filter(Boolean).join(' • '));
+  v(76,char.alinhamento); v(113,(char.idiomas || []).join(', '));
+  v(210,itens.map(i => i.nome + ((i.quantidade || 1)>1 ? ' ×'+i.quantidade : '')).join(' • '));
+  itens.filter(i => i.sintonizado).slice(0,3).forEach((item,i) => { const id = [220,230,240][i]; v(id,item.nome); verso[id-1].check(); });
+  ['pc','pp','pe','po','pl'].forEach((moeda,i) => v(273+i,char.moedas?.[moeda] ?? 0));
+  const conj = conjuracoesPorClasse(char);
+  const juntar = fn => conj.map(fn).join(' / ');
+  v(0,juntar(c => c.atributo)); v(1,juntar(c => fmtMod(calcMod(atributoEfetivo(char, ATRIBUTOS_KEYS.find(k => ATRIBUTOS_NOMES[k] === c.atributo))))));
+  v(11,juntar(c => c.cd)); v(26,juntar(c => fmtMod(c.ataque)));
+  const gastos = [[2,3,4,5],[13,14,15],[20,21,22],[6,7,8],[16,17,18],[23,24],[9,10],[19],[25]];
+  for (const r of reservasDeEspacos().filter(r => r.fonte !== 'pacto')) {
+    v(293+r.circulo,r.total);
+    gastos[r.circulo-1]?.slice(0,r.total-r.disponiveis).forEach(id => verso[id].check());
+  }
+  const linhasMagia = [
+    [30, 31, 32, 33, 27, 28, 29],
+    [38, 39, 40, 41, 35, 36, 37],
+    [46, 47, 48, 49, 43, 44, 45],
+    [54, 55, 56, 57, 51, 52, 53],
+    [62, 63, 64, 65, 59, 60, 61],
+    [71, 72, 73, 74, 68, 69, 70],
+    [80, 81, 82, 83, 77, 78, 79],
+    [90, 91, 92, 93, 87, 88, 89],
+    [100, 101, 102, 103, 97, 98, 99],
+    [108, 109, 110, 111, 105, 106, 107],
+    [117, 118, 119, 120, 114, 115, 116],
+    [126, 127, 128, 129, 122, 123, 124],
+    [133, 134, 135, 136, 130, 131, 132],
+    [141, 142, 143, 144, 138, 139, 140],
+    [151, 154, 157, 160, 146, 147, 148],
+    [165, 166, 167, 168, 162, 163, 164],
+    [174, 175, 176, 177, 170, 171, 172],
+    [181, 182, 183, 184, 178, 179, 180],
+    [189, 190, 191, 192, 186, 187, 188],
+    [197, 198, 199, 200, 194, 195, 196],
+    [205, 206, 207, 208, 202, 203, 204],
+    [215, 216, 217, 218, 211, 212, 213],
+    [224, 225, 226, 227, 221, 222, 223],
+    [235, 236, 237, 238, 231, 232, 233],
+    [244, 245, 246, 247, 241, 242, 243],
+    [252, 253, 254, 255, 249, 250, 251],
+    [260, 261, 262, 263, 257, 258, 259],
+    [268, 269, 270, 271, 265, 266, 267],
+    [281, 282, 283, 284, 278, 279, 280],
+    [289, 290, 291, 292, 286, 287, 288]
+  ];
+  magias.slice(0,linhasMagia.length).forEach((m,i) => {
+    const [circ,nome,tempo,alcance,c,r,mat] = linhasMagia[i];
+    const info = (char.magias_customizadas || []).find(s => s.nome === m.nome) || indiceMagiasCache?.find(s => s.nome === m.nome) || {};
+    v(circ,m.circulo); v(nome,m.nome); v(tempo,info.tempo_conjuracao); v(alcance,info.alcance);
+    if (/concentra/i.test(info.duracao)) verso[c].check();
+    if (/ritual/i.test(info.tempo_conjuracao)) verso[r].check();
+    if (/\bM\b/i.test(info.componentes)) verso[mat].check();
+  });
+  doc.getForm().updateFieldAppearances(font);
+}
+
 /** Cria o documento, desenha o cartao e o detalhamento. Devolve bytes. */
-async function _renderizarPdf(PDFLib, dados, detalhes) {
+async function _renderizarPdf(PDFLib, dados, detalhes, html) {
   const { PDFDocument, StandardFonts, rgb } = PDFLib;
-  const doc = await PDFDocument.create();
+  let doc;
+  let usarModelo = true;
+  try {
+    const resposta = await fetch(new URL('../../assets/pdf/Ficha-DD-2024-em-PT-BR-Editavel.pdf', import.meta.url));
+    if (!resposta.ok) throw new Error('Modelo indisponível');
+    doc = await PDFDocument.load(await resposta.arrayBuffer());
+  } catch {
+    usarModelo = false;
+    toast('Modelo indisponível. Gerando a ficha no formato anterior.', 'info');
+    doc = await PDFDocument.create();
+  }
   const font = await doc.embedFont(StandardFonts.Helvetica);
   const fontB = await doc.embedFont(StandardFonts.HelveticaBold);
   const W = 595.28, H = 841.89, M = 36;
@@ -511,9 +667,25 @@ async function _renderizarPdf(PDFLib, dados, detalhes) {
   // Embutir a foto ANTES de desenhar: _desenharCartao é síncrona, e o
   // embed do PDFLib não é.
   ctx.fotoEmbutida = dados.imagem ? await _embutirFoto(doc, dados.imagem) : null;
+  if (!usarModelo) {
+    ctx.newPage();
+    _desenharCartao(ctx, dados);
+    _fluirBlocos(ctx, detalhes);
+    return doc.save();
+  }
+  preencherModelo(doc, font, dados, html);
   ctx.newPage();
-
-  _desenharCartao(ctx, dados);
+  _pdfSecHead(ctx, dados.nome);
+  if (ctx.fotoEmbutida) {
+    const tamanho = ctx.fotoEmbutida.scaleToFit(90, 90);
+    ctx.page.drawImage(ctx.fotoEmbutida, { x:M, y:ctx.y-tamanho.height, ...tamanho });
+    ctx.y -= tamanho.height + 5;
+  }
+  _pdfWrap(ctx, dados.sub, 10, C.ink);
+  _pdfWrap(ctx, [...dados.sentidos, ...dados.defesas].join(' • '), 9, C.ink);
+  for (const stat of dados.stats.filter(s => /Magia/.test(s.label))) _pdfWrap(ctx, stat.label + ': ' + stat.value, 9, C.ink);
+  const especialistas = dados.pericias.filter(p => p.exp).map(p => p.nome);
+  if (especialistas.length) _pdfWrap(ctx, 'Especialização: ' + especialistas.join(', '), 9, C.ink);
   if (detalhes && detalhes.length) { ctx.y -= 6; _fluirBlocos(ctx, detalhes); }
 
   return doc.save();
@@ -527,8 +699,8 @@ export function montarDadosCartaoPdf() {
 async function gerarPdfFicha() {
   const PDFLib = await carregarPdfLib();
   const dados = _montarDadosCartao();
-  const detalhes = extrairBlocosDetalhe(await gerarHtmlImpressao());
-  return _renderizarPdf(PDFLib, dados, detalhes);
+  const html = await gerarHtmlImpressao();
+  return _renderizarPdf(PDFLib, dados, extrairBlocosDetalhe(html), html);
 }
 
 /**
