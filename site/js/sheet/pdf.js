@@ -287,219 +287,38 @@ export function extrairBlocosDetalhe(html) {
   });
   return blocos;
 }
-/** Quebra texto em linhas que cabem em maxW, medindo com a fonte. */
-function _quebrarLinhas(text, font, size, maxW) {
-  const linhas = [];
-  for (const paragrafo of String(text).split('\n')) {
-    const palavras = paragrafo.split(/\s+/).filter(Boolean);
-    let cur = '';
-    for (const w of palavras) {
-      const teste = cur ? cur + ' ' + w : w;
-      if (font.widthOfTextAtSize(teste, size) > maxW && cur) { linhas.push(cur); cur = w; }
-      else cur = teste;
+// Mede o texto com a mesma fonte e o mesmo algoritmo usados para desenhar os campos.
+function ajustarTextoPdf(campo, font, valor, layoutMultilineText, pedirResumo) {
+  const widget = campo.acroField.getWidgets()[0];
+  const rect = widget.getRectangle();
+  const margem = 1 + (widget.getBorderStyle()?.getWidth() || 0);
+  const bounds = { x: 0, y: 0, width: rect.width - 2*margem - .3, height: rect.height - 2*margem - .3 };
+  const grande = rect.height > 32 && rect.width > 80;
+  let texto = String(valor);
+  while (true) {
+    texto = _sanitizePdfText(texto).replace(/\s+/g, ' ').trim();
+    const max = grande ? 10 : Math.min(14, rect.height * .72);
+    const min = Math.min(max, grande ? 7 : 6);
+    for (let passo = 0; passo <= Math.ceil((max-min)*4); passo++) {
+      const tamanho = Math.max(min, max - passo/4);
+      const umaLinha = font.widthOfTextAtSize(texto, tamanho) <= bounds.width;
+      const layout = umaLinha ? null : layoutMultilineText(texto, {alignment:campo.getAlignment(), fontSize:tamanho, font, bounds});
+      if (layout && (layout.lines.length * layout.lineHeight > bounds.height ||
+          layout.lines.some(l => l.width > bounds.width))) continue;
+      if (campo.getMaxLength() && texto.length > campo.getMaxLength()) campo.removeMaxLength();
+      if (layout) campo.enableMultiline();
+      else campo.disableMultiline();
+      campo.setFontSize(tamanho);
+      campo.setText(texto);
+      return;
     }
-    linhas.push(cur);
-  }
-  return linhas;
-}
-
-// ---- Primitivas de desenho do PDF (recebem o contexto ctx) ----
-
-function _pdfTxt(ctx, text, x, yBaseline, font, size, color) {
-  ctx.page.drawText(_sanitizePdfText(text), { x, y: yBaseline, size, font, color });
-}
-function _pdfCen(ctx, text, cx, yBaseline, font, size, color) {
-  const t = _sanitizePdfText(text);
-  const w = font.widthOfTextAtSize(t, size);
-  ctx.page.drawText(t, { x: cx - w / 2, y: yBaseline, size, font, color });
-}
-/** Trunca com reticencias para caber em maxW. */
-function _pdfFit(text, font, size, maxW) {
-  let t = _sanitizePdfText(text);
-  if (font.widthOfTextAtSize(t, size) <= maxW) return t;
-  let inicio = 0, fim = t.length;
-  while (inicio < fim) {
-    const meio = Math.ceil((inicio + fim) / 2);
-    if (font.widthOfTextAtSize(t.slice(0, meio) + '…', size) <= maxW) inicio = meio;
-    else fim = meio - 1;
-  }
-  return t.slice(0, inicio) + '…';
-}
-/** Cabecalho de secao: faixa vinho com titulo branco. */
-function _pdfSecHead(ctx, titulo) {
-  ctx.ensure(28);
-  const h = 15;
-  ctx.page.drawRectangle({ x: ctx.M, y: ctx.y - h, width: ctx.maxW, height: h, color: ctx.C.maroon });
-  _pdfTxt(ctx, titulo.toUpperCase(), ctx.M + 6, ctx.y - 11, ctx.fontB, 8.5, ctx.C.white);
-  ctx.y -= h + 5;
-}
-/** Marca de proficiencia: circulo vinho. Vazio = nao proficiente, cheio =
- * proficiente, anel duplo = expertise. Desenhado (glyphs ●○◆ nao existem em WinAnsi). */
-function _pdfDot(ctx, cx, cy, filled, expertise) {
-  if (expertise) {
-    ctx.page.drawCircle({ x: cx, y: cy, size: 3.1, borderColor: ctx.C.maroon, borderWidth: 0.8 });
-    ctx.page.drawCircle({ x: cx, y: cy, size: 1.5, color: ctx.C.maroon });
-  } else if (filled) {
-    ctx.page.drawCircle({ x: cx, y: cy, size: 2.4, color: ctx.C.maroon, borderColor: ctx.C.maroon, borderWidth: 0.8 });
-  } else {
-    ctx.page.drawCircle({ x: cx, y: cy, size: 2.4, borderColor: ctx.C.maroon, borderWidth: 0.8 });
+    texto = pedirResumo(texto);
+    if (texto === null) throw new DOMException('Exportação cancelada', 'AbortError');
   }
 }
-/** Texto com quebra de linha e paginacao. */
-function _pdfWrap(ctx, text, size, color, bold) {
-  const f = bold ? ctx.fontB : ctx.font;
-  const lh = size + 3;
-  for (const ln of _quebrarLinhas(_sanitizePdfText(text), f, size, ctx.maxW - 4)) {
-    ctx.ensure(lh);
-    _pdfTxt(ctx, ln, ctx.M + 2, ctx.y - size, f, size, color || ctx.C.ink);
-    ctx.y -= lh;
-  }
-}
-
-/**
- * Converte o data URL da foto em bytes e embute no documento.
- *
- * `processarImagemArquivo` (utils.js) grava sempre JPEG, mas fichas
- * importadas ou antigas podem trazer PNG -- os dois formatos que o PDFLib
- * aceita. Qualquer outro (ou dado corrompido) devolve null: o PDF sai sem
- * foto, que é muito melhor do que o botão "Gerar PDF" parar de funcionar
- * por causa de uma imagem.
- */
-async function _embutirFoto(doc, dataUrl) {
-  try {
-    const m = /^data:image\/(jpeg|jpg|png);base64,(.+)$/i.exec((dataUrl || '').trim());
-    if (!m) return null;
-    const bin = atob(m[2]);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    return m[1].toLowerCase() === 'png' ? doc.embedPng(bytes) : doc.embedJpg(bytes);
-  } catch (err) {
-    console.error('Não foi possível embutir a foto no PDF:', err);
-    return null;
-  }
-}
-
-/** Desenha o cartao estilizado da ficha (primeira pagina, tema do app). */
-function _desenharCartao(ctx, dados) {
-  const C = ctx.C;
-
-  // Faixa de cabecalho (sangria total no topo)
-  const bandH = 60;
-  ctx.page.drawRectangle({ x: 0, y: ctx.H - bandH, width: ctx.W, height: bandH, color: C.maroon });
-
-  // Foto do personagem, quando houver: quadrada, à direita da faixa. O
-  // texto perde essa largura para não passar por baixo dela.
-  const fotoLado = 44;
-  const temFoto = !!ctx.fotoEmbutida;
-  if (temFoto) {
-    ctx.page.drawImage(ctx.fotoEmbutida, {
-      x: ctx.W - ctx.M - fotoLado,
-      y: ctx.H - bandH + (bandH - fotoLado) / 2,
-      width: fotoLado,
-      height: fotoLado,
-    });
-  }
-  const larguraTexto = ctx.maxW - (temFoto ? fotoLado + 10 : 0);
-
-  _pdfTxt(ctx, _pdfFit(dados.nome, ctx.fontB, 20, larguraTexto), ctx.M, ctx.H - 30, ctx.fontB, 20, C.white);
-  _pdfTxt(ctx, _pdfFit(dados.sub, ctx.font, 9.5, larguraTexto), ctx.M, ctx.H - 46, ctx.font, 9.5, C.subWhite);
-  ctx.y = ctx.H - bandH - 12;
-
-  // Linha de stats de combate
-  {
-    const n = dados.stats.length, gap = 6, h = 36;
-    const w = (ctx.maxW - (n - 1) * gap) / n;
-    let x = ctx.M;
-    for (const s of dados.stats) {
-      ctx.page.drawRectangle({ x, y: ctx.y - h, width: w, height: h, color: C.softBg, borderColor: C.line, borderWidth: 1 });
-      _pdfCen(ctx, s.label, x + w / 2, ctx.y - 11, ctx.font, 6.5, C.gray);
-      const vs = ctx.fontB.widthOfTextAtSize(s.value, 13) > w - 4 ? 8.5 : 13;
-      _pdfCen(ctx, s.value, x + w / 2, ctx.y - 29, ctx.fontB, vs, C.ink);
-      x += w + gap;
-    }
-    ctx.y -= h + 10;
-  }
-
-  // Atributos
-  _pdfSecHead(ctx, 'Atributos');
-  {
-    const n = 6, gap = 6, h = 44;
-    const w = (ctx.maxW - (n - 1) * gap) / n;
-    let x = ctx.M;
-    for (const a of dados.atributos) {
-      ctx.page.drawRectangle({ x, y: ctx.y - h, width: w, height: h, color: C.softBg, borderColor: C.line, borderWidth: 1 });
-      _pdfCen(ctx, a.nome.slice(0, 3).toUpperCase(), x + w / 2, ctx.y - 11, ctx.fontB, 7, C.maroon);
-      _pdfCen(ctx, a.mod, x + w / 2, ctx.y - 30, ctx.fontB, 16, C.ink);
-      _pdfCen(ctx, a.val, x + w / 2, ctx.y - 40, ctx.font, 7.5, C.gray);
-      x += w + gap;
-    }
-    ctx.y -= h + 8;
-  }
-
-  // Salvaguardas (uma linha, 6 colunas)
-  _pdfSecHead(ctx, 'Salvaguardas');
-  {
-    const cw = ctx.maxW / 6;
-    ctx.ensure(16);
-    dados.saves.forEach((s, i) => {
-      const cx = ctx.M + i * cw;
-      _pdfDot(ctx, cx + 5, ctx.y - 8, s.prof, false);
-      _pdfTxt(ctx, `${s.nome.slice(0, 3)} ${s.bonus}`, cx + 12, ctx.y - 10, ctx.font, 8.5, C.ink);
-    });
-    ctx.y -= 18;
-  }
-
-  // Pericias (3 colunas, indicador de proficiencia)
-  _pdfSecHead(ctx, 'Perícias');
-  {
-    const cols = 3, rh = 12.5;
-    const rows = Math.ceil(dados.pericias.length / cols);
-    const cw = ctx.maxW / cols;
-    ctx.ensure(rows * rh + 2);
-    dados.pericias.forEach((p, i) => {
-      const col = Math.floor(i / rows), row = i % rows;
-      const cx = ctx.M + col * cw;
-      const cy = ctx.y - 10 - row * rh;
-      _pdfDot(ctx, cx + 5, cy + 2.5, p.prof || p.exp, p.exp);
-      _pdfTxt(ctx, `${p.nome} ${p.bonus}`, cx + 12, cy, ctx.font, 8, C.ink);
-    });
-    ctx.y -= rows * rh + 4;
-  }
-
-  // Sentidos passivos
-  _pdfSecHead(ctx, 'Sentidos Passivos');
-  // Quebra em mais de uma linha quando os sentidos excedem a largura útil.
-  _pdfWrap(ctx, dados.sentidos.join(' | '), 8.5, C.ink);
-  ctx.y -= 4;
-
-  // Defesas (se houver)
-  if (dados.defesas.length) {
-    _pdfSecHead(ctx, 'Defesas');
-    dados.defesas.forEach(d => _pdfWrap(ctx, d, 8.5, C.ink));
-    ctx.y -= 2;
-  }
-
-  // Equipamento
-  if (dados.equipado.length) {
-    _pdfSecHead(ctx, 'Equipamento');
-    _pdfWrap(ctx, dados.equipado.map(e => '• ' + e).join('    '), 8.5, C.ink);
-    ctx.y -= 2;
-  }
-}
-
-/** Faz o texto detalhado (modo completo) fluir com o mesmo estilo do cartao. */
-function _fluirBlocos(ctx, blocos) {
-  for (const b of blocos) {
-    if (b.t === 'h2') { ctx.y -= 4; _pdfSecHead(ctx, b.text); }
-    else if (b.t === 'name') { ctx.y -= 2; _pdfWrap(ctx, b.text, 9.5, ctx.C.ink, true); }
-    else if (b.t === 'meta') { _pdfWrap(ctx, b.text, 7.5, ctx.C.gray); }
-    else if (b.t === 'p') { _pdfWrap(ctx, b.text, 8.5, ctx.C.ink); ctx.y -= 2; }
-  }
-}
-
 // Índices dos controles na ordem das anotações do modelo PT-BR de 2024.
 // Há campos sobrepostos no modelo. Nas tabelas, usamos o último de cada grupo.
-function preencherModelo(doc, font, dados, html) {
+function preencherModelo(doc, font, dados, html, layoutMultilineText) {
   const mapa = new Map(doc.getForm().getFields().map(f => [f.ref.toString(), f]));
   const paginas = doc.getPages().map(p => p.node.Annots().asArray().map(ref => mapa.get(ref.toString())));
   if (paginas[0]?.length !== 128 || paginas[1]?.length !== 303)
@@ -508,18 +327,11 @@ function preencherModelo(doc, font, dados, html) {
   function escrever(campos, id, valor) {
     if (valor == null || valor === '') return;
     const campo = campos[id];
-    const texto = _sanitizePdfText(String(valor)).replace(/\s+/g, ' ').trim();
-    const { width, height } = campo.acroField.getWidgets()[0].getRectangle();
-    const multiline = height > 32 && width > 80;
-    if (multiline) campo.enableMultiline();
-    const largura = width - 4;
-    const tamanho = multiline ? 9 : Math.max(6, Math.min(14, height * .72, (largura - 1) / Math.max(.1, font.widthOfTextAtSize(texto, 1))));
-    campo.setFontSize(tamanho);
-    // O texto integral das listas extensas segue no detalhamento.
-    const limite = multiline ? largura * Math.max(1, Math.floor((height - 4) / 13) - 1) : largura;
-    const maximo = campo.getMaxLength();
-    const resumo = maximo && texto.length > maximo ? texto.slice(0, maximo - 1) + '…' : texto;
-    campo.setText(_pdfFit(resumo, font, tamanho, limite));
+    ajustarTextoPdf(campo, font, valor, layoutMultilineText, texto => {
+      const pagina = campos === frente ? 1 : 2;
+      return window.prompt('O texto abaixo é longo para o espaço na página ' + pagina +
+        '. Edite a versão que vai para este PDF. A ficha salva no aplicativo mantém o texto original.', texto);
+    });
   }
   const f = (id, v) => escrever(frente, id, v);
   const v = (id, valor) => escrever(verso, id, valor);
@@ -557,12 +369,37 @@ function preencherModelo(doc, font, dados, html) {
   ['Leve','Média','Pesada','Escudo'].forEach((a,i) => { if (armaduras.includes(a)) frente[120+i].check(); });
   f(124,nomes(impresso,'.print-prof-arma').join(', '));
   f(125,[...(char.proficiencias_ferramentas || []), ...(char.proficiencias_instrumentos || [])].join(', '));
-  const armas = itens.filter(i => i.equipado && i.dados && ehArmaDeAtaque(i));
+  const cdDestreza = 'CD ' + (8 + calcMod(atributoEfetivo(char, 'destreza')) + bonusProficiencia(char.nivel));
+  // Efeitos do catálogo de equipamento de aventura (Livro do Jogador 2024).
+  const equipamentosComDano = new Map([
+    ['Óleo', [cdDestreza, '+5 Ígneo', 'DES; dano ígneo em até 1 min']],
+    ['Ácido', [cdDestreza, '2d6 Ácido', 'Salvaguarda de Destreza']],
+    ['Água Benta', [cdDestreza, '2d8 Radiante', 'Destreza; só ínferos ou mortos-vivos']],
+    ['Fogo Alquímico', [cdDestreza, '1d4 Ígneo', 'Destreza; combustão']],
+    ['Estrepes', ['CD 15', '1 Perfurante', 'Ao entrar na área; Destreza']],
+    ['Armadilha de Caça', ['CD 13', '1d4 Perfurante', 'Ao pisar; Destreza']],
+    ['Veneno Básico', ['', '+1d4 Venenoso', 'Arma ou munição revestida']],
+  ]);
+  const ataques = [];
+  const outros = [];
+  for (const item of itens) {
+    if (ehArmaDeAtaque(item) && item.dados) {
+      const a = calcularAtaqueItem(item);
+      if (a.danoExibicao && /\d/.test(a.danoExibicao))
+        ataques.push({ equipado: !!item.equipado, linha: [item.nome, fmtMod(a.bonusAtq), a.danoExibicao.replace(/,\s*$/, ''), item.dados.propriedades?.replace(/Munição \(Alcance ([\d/]+); ([^)]+)\)/g, '$2 $1 m')] });
+    } else if (item.nome === 'Tocha') {
+      const a = calcularAtaqueItem({ ...item, tipo: 'arma', dados: { categoria: 'Armas Simples Corpo a Corpo', dano: '1 Ígneo' } });
+      outros.push([item.nome, fmtMod(a.bonusAtq), '1 Ígneo', 'Tocha acesa; corpo a corpo']);
+    } else if (equipamentosComDano.has(item.nome)) {
+      outros.push([item.nome, ...equipamentosComDano.get(item.nome)]);
+    } else if (typeof item.dados?.dano === 'string' && /\d/.test(item.dados.dano)) {
+      outros.push([item.nome, '', item.dados.dano, '']);
+    }
+  }
+  const todasLinhas = ataques.sort((a,b) => Number(b.equipado) - Number(a.equipado)).map(a => a.linha).concat(outros);
   const linhasArma = [[31,32,33,34],[38,39,40,41],[45,46,47,48],[57,60,63,66],[69,70,71,72],[73,74,75,76]];
-  armas.slice(0,6).forEach((item,i) => {
-    const ataque = calcularAtaqueItem(item);
-    const [nome,bonus,dano,notas] = linhasArma[i];
-    f(nome,item.nome); f(bonus,fmtMod(ataque.bonusAtq)); f(dano,ataque.danoExibicao); f(notas,item.dados.propriedades);
+  todasLinhas.slice(0, linhasArma.length).forEach((linha,i) => {
+    linha.forEach((valor,j) => f(linhasArma[i][j], valor));
   });
   const recursos = [], tracos = [], talentos = [], magias = [];
   for (const sec of impresso.querySelectorAll('.print-section')) {
@@ -580,7 +417,8 @@ function preencherModelo(doc, font, dados, html) {
   f(126,tracos.join(' • ')); f(127,talentos.join(' • '));
   v(12,char.aparencia); v(67,[char.historia_personagem,char.personalidade,char.ideais,char.lacos,char.defeitos].filter(Boolean).join(' • '));
   v(76,char.alinhamento); v(113,(char.idiomas || []).join(', '));
-  v(210,itens.map(i => i.nome + ((i.quantidade || 1)>1 ? ' ×'+i.quantidade : '')).join(' • '));
+  const continuacao = todasLinhas.slice(linhasArma.length).map(linha => linha.filter(Boolean).join(' | '));
+  v(210,[...continuacao,...itens.map(i => i.nome + ((i.quantidade || 1)>1 ? ' ×'+i.quantidade : ''))].join(' • '));
   itens.filter(i => i.sintonizado).slice(0,3).forEach((item,i) => { const id = [220,230,240][i]; v(id,item.nome); verso[id-1].check(); });
   ['pc','pp','pe','po','pl'].forEach((moeda,i) => v(273+i,char.moedas?.[moeda] ?? 0));
   const conj = conjuracoesPorClasse(char);
@@ -593,102 +431,58 @@ function preencherModelo(doc, font, dados, html) {
     gastos[r.circulo-1]?.slice(0,r.total-r.disponiveis).forEach(id => verso[id].check());
   }
   const linhasMagia = [
-    [30, 31, 32, 33, 27, 28, 29],
-    [38, 39, 40, 41, 35, 36, 37],
-    [46, 47, 48, 49, 43, 44, 45],
-    [54, 55, 56, 57, 51, 52, 53],
-    [62, 63, 64, 65, 59, 60, 61],
-    [71, 72, 73, 74, 68, 69, 70],
-    [80, 81, 82, 83, 77, 78, 79],
-    [90, 91, 92, 93, 87, 88, 89],
-    [100, 101, 102, 103, 97, 98, 99],
-    [108, 109, 110, 111, 105, 106, 107],
-    [117, 118, 119, 120, 114, 115, 116],
-    [126, 127, 128, 129, 122, 123, 124],
-    [133, 134, 135, 136, 130, 131, 132],
-    [141, 142, 143, 144, 138, 139, 140],
-    [151, 154, 157, 160, 146, 147, 148],
-    [165, 166, 167, 168, 162, 163, 164],
-    [174, 175, 176, 177, 170, 171, 172],
-    [181, 182, 183, 184, 178, 179, 180],
-    [189, 190, 191, 192, 186, 187, 188],
-    [197, 198, 199, 200, 194, 195, 196],
-    [205, 206, 207, 208, 202, 203, 204],
-    [215, 216, 217, 218, 211, 212, 213],
-    [224, 225, 226, 227, 221, 222, 223],
-    [235, 236, 237, 238, 231, 232, 233],
-    [244, 245, 246, 247, 241, 242, 243],
-    [252, 253, 254, 255, 249, 250, 251],
-    [260, 261, 262, 263, 257, 258, 259],
-    [268, 269, 270, 271, 265, 266, 267],
-    [281, 282, 283, 284, 278, 279, 280],
-    [289, 290, 291, 292, 286, 287, 288]
+    [30, 31, 32, 33, 27, 28, 29, 34],
+    [38, 39, 40, 41, 35, 36, 37, 42],
+    [46, 47, 48, 49, 43, 44, 45, 50],
+    [54, 55, 56, 57, 51, 52, 53, 58],
+    [62, 63, 64, 65, 59, 60, 61, 66],
+    [71, 72, 73, 74, 68, 69, 70, 75],
+    [80, 81, 82, 83, 77, 78, 79, 86],
+    [90, 91, 92, 93, 87, 88, 89, 96],
+    [100, 101, 102, 103, 97, 98, 99, 104],
+    [108, 109, 110, 111, 105, 106, 107, 112],
+    [117, 118, 119, 120, 114, 115, 116, 121],
+    [126, 127, 128, 129, 122, 123, 124, 125],
+    [133, 134, 135, 136, 130, 131, 132, 137],
+    [141, 142, 143, 144, 138, 139, 140, 145],
+    [151, 154, 157, 160, 146, 147, 148, 161],
+    [165, 166, 167, 168, 162, 163, 164, 169],
+    [174, 175, 176, 177, 170, 171, 172, 173],
+    [181, 182, 183, 184, 178, 179, 180, 185],
+    [189, 190, 191, 192, 186, 187, 188, 193],
+    [197, 198, 199, 200, 194, 195, 196, 201],
+    [205, 206, 207, 208, 202, 203, 204, 209],
+    [215, 216, 217, 218, 211, 212, 213, 214],
+    [224, 225, 226, 227, 221, 222, 223, 228],
+    [235, 236, 237, 238, 231, 232, 233, 234],
+    [244, 245, 246, 247, 241, 242, 243, 248],
+    [252, 253, 254, 255, 249, 250, 251, 256],
+    [260, 261, 262, 263, 257, 258, 259, 264],
+    [268, 269, 270, 271, 265, 266, 267, 272],
+    [281, 282, 283, 284, 278, 279, 280, 285],
+    [289, 290, 291, 292, 286, 287, 288, 293]
   ];
   magias.slice(0,linhasMagia.length).forEach((m,i) => {
-    const [circ,nome,tempo,alcance,c,r,mat] = linhasMagia[i];
+    const [circ,nome,tempo,alcance,c,r,mat,notas] = linhasMagia[i];
     const info = (char.magias_customizadas || []).find(s => s.nome === m.nome) || indiceMagiasCache?.find(s => s.nome === m.nome) || {};
-    v(circ,m.circulo); v(nome,m.nome); v(tempo,info.tempo_conjuracao); v(alcance,info.alcance);
+    v(circ,m.circulo); v(nome,m.nome); const tempoCompleto = String(info.tempo_conjuracao || '').trim();
+    const partes = tempoCompleto.split(/,\s*/, 1);
+    const tipo = partes[0].replace(/ ou Ritual$/i, '').replace(/^(\d+) minutos?$/i, '$1 min');
+    const bonus = /^ação b[oô]nus$/i.test(tipo);
+    v(tempo, bonus ? 'Bônus' : tipo);
+    if (tempoCompleto.includes(',')) {
+      const condicao = tempoCompleto.slice(tempoCompleto.indexOf(',') + 1).trim();
+      const nota = condicao.replace(/^que você realiza imediatamente após atingir uma criatura com um ataque com arma à distância$/i, 'Acerto com arma à distância');
+      v(notas, nota);
+    } else if (bonus) {
+      v(notas, 'Ação bônus');
+    }
+     v(alcance,info.alcance);
     if (/concentra/i.test(info.duracao)) verso[c].check();
     if (/ritual/i.test(info.tempo_conjuracao)) verso[r].check();
     if (/\bM\b/i.test(info.componentes)) verso[mat].check();
   });
   doc.getForm().updateFieldAppearances(font);
-}
-
-/** Cria o documento, desenha o cartao e o detalhamento. Devolve bytes. */
-async function _renderizarPdf(PDFLib, dados, detalhes, html) {
-  const { PDFDocument, StandardFonts, rgb } = PDFLib;
-  let doc;
-  let usarModelo = true;
-  try {
-    const resposta = await fetch(new URL('../../assets/pdf/Ficha-DD-2024-em-PT-BR-Editavel.pdf', import.meta.url));
-    if (!resposta.ok) throw new Error('Modelo indisponível');
-    doc = await PDFDocument.load(await resposta.arrayBuffer());
-  } catch {
-    usarModelo = false;
-    toast('Modelo indisponível. Gerando a ficha no formato anterior.', 'info');
-    doc = await PDFDocument.create();
-  }
-  const font = await doc.embedFont(StandardFonts.Helvetica);
-  const fontB = await doc.embedFont(StandardFonts.HelveticaBold);
-  const W = 595.28, H = 841.89, M = 36;
-  const C = {
-    maroon: rgb(0.482, 0.176, 0.149),
-    white: rgb(1, 1, 1),
-    subWhite: rgb(0.93, 0.9, 0.88),
-    ink: rgb(0.13, 0.13, 0.13),
-    gray: rgb(0.45, 0.45, 0.45),
-    line: rgb(0.78, 0.76, 0.73),
-    softBg: rgb(0.965, 0.95, 0.93),
-  };
-  const ctx = { doc, page: null, y: 0, W, H, M, maxW: W - 2 * M, font, fontB, C };
-  ctx.newPage = () => { ctx.page = doc.addPage([W, H]); ctx.y = H - M; };
-  ctx.ensure = h => { if (ctx.y - h < M) ctx.newPage(); };
-  // Embutir a foto ANTES de desenhar: _desenharCartao é síncrona, e o
-  // embed do PDFLib não é.
-  ctx.fotoEmbutida = dados.imagem ? await _embutirFoto(doc, dados.imagem) : null;
-  if (!usarModelo) {
-    ctx.newPage();
-    _desenharCartao(ctx, dados);
-    _fluirBlocos(ctx, detalhes);
-    return doc.save();
-  }
-  preencherModelo(doc, font, dados, html);
-  ctx.newPage();
-  _pdfSecHead(ctx, dados.nome);
-  if (ctx.fotoEmbutida) {
-    const tamanho = ctx.fotoEmbutida.scaleToFit(90, 90);
-    ctx.page.drawImage(ctx.fotoEmbutida, { x:M, y:ctx.y-tamanho.height, ...tamanho });
-    ctx.y -= tamanho.height + 5;
-  }
-  _pdfWrap(ctx, dados.sub, 10, C.ink);
-  _pdfWrap(ctx, [...dados.sentidos, ...dados.defesas].join(' • '), 9, C.ink);
-  for (const stat of dados.stats.filter(s => /Magia/.test(s.label))) _pdfWrap(ctx, stat.label + ': ' + stat.value, 9, C.ink);
-  const especialistas = dados.pericias.filter(p => p.exp).map(p => p.nome);
-  if (especialistas.length) _pdfWrap(ctx, 'Especialização: ' + especialistas.join(', '), 9, C.ink);
-  if (detalhes && detalhes.length) { ctx.y -= 6; _fluirBlocos(ctx, detalhes); }
-
-  return doc.save();
 }
 
 /** Dados do cartão do PDF da ficha atual (exposto para teste; o PDF usa os mesmos dados). */
@@ -700,7 +494,13 @@ async function gerarPdfFicha() {
   const PDFLib = await carregarPdfLib();
   const dados = _montarDadosCartao();
   const html = await gerarHtmlImpressao();
-  return _renderizarPdf(PDFLib, dados, extrairBlocosDetalhe(html), html);
+  const url = new URL('../../assets/pdf/Ficha-DD-2024-em-PT-BR-Editavel.pdf', import.meta.url);
+  const resposta = await fetch(url);
+  if (!resposta.ok) throw new Error('Falha ao carregar o modelo da ficha');
+  const doc = await PDFLib.PDFDocument.load(await resposta.arrayBuffer());
+  const fonte = await doc.embedFont(PDFLib.StandardFonts.Helvetica);
+  preencherModelo(doc, fonte, dados, html, PDFLib.layoutMultilineText);
+  return doc.save();
 }
 
 /**
@@ -716,6 +516,7 @@ export async function baixarPdfFicha() {
     const nome = `Ficha ${char.nome || 'personagem'}.pdf`.replace(/[\\/:*?"<>|]/g, '-');
     baixarArquivo(blob, nome);
   } catch (err) {
+    if (err?.name === 'AbortError') return;
     console.error('Erro ao gerar PDF:', err);
     toast('Erro ao gerar PDF', 'danger');
   }
