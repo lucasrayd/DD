@@ -397,7 +397,7 @@ function preencherModelo(doc, font, dados, html, layoutMultilineText) {
   f(0, dados.nome); f(1, char.nivel); f(8, char.antecedente); f(10, char.xp ?? 0);
   f(9, classes.map(c => classes.length > 1 ? c.classe + ' ' + c.nivel : c.classe).join(' / '));
   f(17, char.especie); f(18, classes.map(c => c.subclasse).filter(Boolean).join(' / '));
-  f(5, vida.map(r => (r.total - r.disponiveis) + 'd' + r.faces).join('/'));
+  f(5, vida.filter(r => r.total > r.disponiveis).map(r => (r.total - r.disponiveis) + 'd' + r.faces).join('/'));
   f(14, vida.map(r => r.total + 'd' + r.faces).join('/'));
   f(6, char.pv_temporario ?? 0); f(15, char.pv_max); f(16, char.pv_atual);
   f(7, stats.CA); f(20, stats.Iniciativa); f(21, stats['Deslocam.'].split(' (')[0]);
