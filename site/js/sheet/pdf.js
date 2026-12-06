@@ -288,20 +288,40 @@ export function extrairBlocosDetalhe(html) {
   return blocos;
 }
 // Mede o texto com a mesma fonte e o mesmo algoritmo usados para desenhar os campos.
-function ajustarTextoPdf(campo, font, valor, layoutMultilineText, pedirResumo) {
+// Corpos em pontos por grupo do formulário PT-BR. Tabelas usam 8 pt por padrão.
+function corpoDoCampo(pagina, id) {
+  if (pagina === 1) {
+    if ([0, 5, 6, 14, 15, 16, 20, 21, 22, 26].includes(id)) return 12.0;
+    if ([1, 7].includes(id)) return 14.0;
+    if ([8, 9, 17, 18].includes(id)) return 8.5;
+    if ([23, 24, 25, 37, 42, 77, 78, 79, 80, 101, 102, 103, 104].includes(id)) return 10.0;
+    if ([27, 29, 35, 43, 49, 51, 53, 67, 81, 83, 85, 87, 89, 91, 93, 95, 97, 99, 105, 107, 111, 113, 115, 118].includes(id)) return 6.0;
+    if ([124, 125].includes(id)) return 9.0;
+  } else {
+    if ([0].includes(id)) return 14.0;
+    if ([1, 11, 26].includes(id)) return 12.0;
+    if ([12, 67, 113].includes(id)) return 7.5;
+    if ([30, 32, 38, 40, 46, 48, 54, 56, 62, 64, 71, 73, 80, 82, 90, 92, 100, 102, 108, 110, 117, 119, 126, 128, 133, 135, 141, 143, 149, 150, 151, 155, 156, 157, 165, 167, 174, 176, 181, 183, 189, 191, 197, 199, 205, 207, 215, 217, 224, 226, 235, 237, 244, 246, 252, 254, 260, 262, 268, 270, 281, 283, 289, 291].includes(id)) return 7.0;
+    if ([210].includes(id)) return 8.5;
+    if ([294, 295, 296, 297, 298, 299, 300, 301, 302].includes(id)) return 9.0;
+  }
+  return 8;
+}
+function ajustarTextoPdf(campo, font, valor, layoutMultilineText, corpo, pedirResumo) {
   const widget = campo.acroField.getWidgets()[0];
   const rect = widget.getRectangle();
   const margem = 1 + (widget.getBorderStyle()?.getWidth() || 0);
   const bounds = { x: 0, y: 0, width: rect.width - 2*margem - .3, height: rect.height - 2*margem - .3 };
   const grande = rect.height > 32 && rect.width > 80;
+  if (grande) campo.setAlignment(0);
   let texto = String(valor);
   while (true) {
-    texto = _sanitizePdfText(texto).replace(/\s+/g, ' ').trim();
-    const max = grande ? 10 : Math.min(14, rect.height * .72);
-    const min = Math.min(max, grande ? 7 : 6);
+    texto = _sanitizePdfText(texto).split(/\r?\n/).map(l => l.replace(/\s+/g,' ').trim()).join('\n').trim();
+    const max = corpo;
+    const min = Math.min(max, grande ? 6.5 : 6);
     for (let passo = 0; passo <= Math.ceil((max-min)*4); passo++) {
       const tamanho = Math.max(min, max - passo/4);
-      const umaLinha = font.widthOfTextAtSize(texto, tamanho) <= bounds.width;
+      const umaLinha = !grande && !texto.includes('\n') && font.widthOfTextAtSize(texto, tamanho) <= bounds.width;
       const layout = umaLinha ? null : layoutMultilineText(texto, {alignment:campo.getAlignment(), fontSize:tamanho, font, bounds});
       if (layout && (layout.lines.length * layout.lineHeight > bounds.height ||
           layout.lines.some(l => l.width > bounds.width))) continue;
@@ -318,6 +338,40 @@ function ajustarTextoPdf(campo, font, valor, layoutMultilineText, pedirResumo) {
 }
 // Índices dos controles na ordem das anotações do modelo PT-BR de 2024.
 // Há campos sobrepostos no modelo. Nas tabelas, usamos o último de cada grupo.
+const humano = {
+  Eficiente: 'Ao terminar um descanso longo, você ganha Inspiração Heroica.',
+  Hábil: 'Você tem proficiência em uma perícia à sua escolha.',
+  Versátil: 'Você ganha um talento de origem à sua escolha.'
+};
+const talentosOrigem = {
+  Habilidoso: 'Escolha três proficiências em qualquer combinação de perícias e ferramentas. Pode adquirir este talento mais de uma vez.',
+  'Atacante Selvagem': 'Uma vez por turno, ao acertar com uma arma, role os dados de dano da arma duas vezes e escolha qual resultado usar.'
+};
+function descricaoDoQuadro(bloco, especie, talento, prof, cd) {
+  const cab = bloco.querySelector('.print-feature-name');
+  if (!cab) return '';
+  const nome = cab.firstChild?.textContent.trim();
+  const titulo = cab.textContent.trim().replace(/\s+/g,' ').toUpperCase();
+  let efeito = Array.from(bloco.children).filter(el => el !== cab)
+    .map(el => el.textContent.trim().replace(/\s+/g,' ')).filter(Boolean).join(' ');
+  if (talento) efeito = talentosOrigem[nome] || efeito;
+  else if (especie === 'Humano') efeito = humano[nome] || efeito;
+  else if (especie === 'Aasimar') {
+    const aasimar = {
+      'Resistência Celestial': 'Resistência a dano necrótico e radiante.',
+      'Visão no Escuro': 'Alcance de 18 m.',
+      'Mãos Curativas': 'Ação Usar Magia: toque uma criatura para curar ' + prof + 'd4 PV. Uma vez por descanso longo.',
+      'Portador da Luz': 'Você conhece o truque Luz e usa Carisma para conjurá-lo.',
+      'Revelação Celestial': 'Nível 3: ação bônus, uma vez por descanso longo. Escolha uma forma por até 1 min. Uma vez em cada turno seu, ao causar dano com ataque ou magia, some ' + prof + ' de dano (necrótico no Manto; radiante nas outras formas).',
+      'Asas Celestiais': 'Voo igual ao seu deslocamento.',
+      'Manto Necrótico': 'Ao transformar-se, não aliados a até 3 m fazem salvaguarda de Carisma CD ' + cd + ' ou ficam amedrontados até o fim do seu próximo turno.',
+      'Transfiguração Radiante': 'Luz plena em 3 m e meia-luz por mais 3 m. No fim do seu turno, cada criatura a até 3 m sofre ' + prof + ' de dano radiante.'
+    };
+    efeito = aasimar[nome] || efeito;
+  }
+  return [titulo,efeito].filter(Boolean).join('\n');
+}
+
 function preencherModelo(doc, font, dados, html, layoutMultilineText) {
   const mapa = new Map(doc.getForm().getFields().map(f => [f.ref.toString(), f]));
   const paginas = doc.getPages().map(p => p.node.Annots().asArray().map(ref => mapa.get(ref.toString())));
@@ -327,7 +381,7 @@ function preencherModelo(doc, font, dados, html, layoutMultilineText) {
   function escrever(campos, id, valor) {
     if (valor == null || valor === '') return;
     const campo = campos[id];
-    ajustarTextoPdf(campo, font, valor, layoutMultilineText, texto => {
+    ajustarTextoPdf(campo, font, valor, layoutMultilineText, corpoDoCampo(campos === frente ? 1 : 2, id), texto => {
       const pagina = campos === frente ? 1 : 2;
       return window.prompt('O texto abaixo é longo para o espaço na página ' + pagina +
         '. Edite a versão que vai para este PDF. A ficha salva no aplicativo mantém o texto original.', texto);
@@ -405,7 +459,13 @@ function preencherModelo(doc, font, dados, html, layoutMultilineText) {
   for (const sec of impresso.querySelectorAll('.print-section')) {
     const titulo = sec.querySelector('.print-section-title')?.textContent || '';
     const grupo = titulo.startsWith('Traços') ? tracos : titulo === 'Talentos' ? talentos : recursos;
-    grupo.push(...nomes(sec,'.print-feature-name'));
+    if (grupo === recursos) grupo.push(...nomes(sec,'.print-feature-name'));
+    else {
+      const prof = bonusProficiencia(char.nivel);
+      const cd = 8 + prof + calcMod(atributoEfetivo(char,'carisma'));
+      for (const bloco of sec.querySelectorAll('.print-feature'))
+        grupo.push(descricaoDoQuadro(bloco,char.especie,grupo === talentos,prof,cd));
+    }
     if (/^Truques$|^\d+º Círculo|^Livro das Sombras - Truques/.test(titulo))
       for (const el of sec.querySelectorAll('.print-spell-name')) {
         const nome = el.firstChild?.textContent.trim();
@@ -413,12 +473,12 @@ function preencherModelo(doc, font, dados, html, layoutMultilineText) {
       }
   }
   const meio = Math.ceil(recursos.length/2);
-  f(109,recursos.slice(0,meio).join(' • ')); f(110,recursos.slice(meio).join(' • '));
-  f(126,tracos.join(' • ')); f(127,talentos.join(' • '));
-  v(12,char.aparencia); v(67,[char.historia_personagem,char.personalidade,char.ideais,char.lacos,char.defeitos].filter(Boolean).join(' • '));
+  f(109,recursos.slice(0,meio).join('\n')); f(110,recursos.slice(meio).join('\n'));
+  f(126,tracos.join('\n\n')); f(127,talentos.join('\n\n'));
+  v(12,char.aparencia); v(67,[['História', char.historia_personagem], ['Personalidade', char.personalidade], ['Ideais', char.ideais], ['Laços', char.lacos], ['Defeitos', char.defeitos]].filter(([, texto]) => texto).map(([nome, texto]) => nome + ': ' + texto).join('\n'));
   v(76,char.alinhamento); v(113,(char.idiomas || []).join(', '));
   const continuacao = todasLinhas.slice(linhasArma.length).map(linha => linha.filter(Boolean).join(' | '));
-  v(210,[...continuacao,...itens.map(i => i.nome + ((i.quantidade || 1)>1 ? ' ×'+i.quantidade : ''))].join(' • '));
+  v(210,[...continuacao,...itens.map(i => i.nome + ((i.quantidade || 1)>1 ? ' ×'+i.quantidade : ''))].join('\n'));
   itens.filter(i => i.sintonizado).slice(0,3).forEach((item,i) => { const id = [220,230,240][i]; v(id,item.nome); verso[id-1].check(); });
   ['pc','pp','pe','po','pl'].forEach((moeda,i) => v(273+i,char.moedas?.[moeda] ?? 0));
   const conj = conjuracoesPorClasse(char);
