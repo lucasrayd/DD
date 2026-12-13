@@ -70,7 +70,7 @@
       "idiomas_obrigatorios": ["Comum"],
       "idiomas_adicionais": 2,
       "idiomas_opcoes": ["Língua de Sinais Comum", "Dracônico", "Anão", "Élfico", "Gigante", "Gnômico", "Goblin", "Pequenino", "Orc", "Celestial"],
-      "equipamento": "*Escolha A ou B:* (A) Utensílios de Cozinheiro, Roupas Comuns, Avental, Frigideira Reforçada (Escudo), 15 PO; ou (B) 50 PO",
+      "equipamento": "*Escolha A ou B:* (A) Utensílios de Cozinheiro, Roupas Comuns, Avental, Frigideira Reforçada (Escudo), 25 PO; ou (B) 50 PO",
       "descricao": "Você passou boa parte da vida trabalhando em uma estalagem, aprendendo a preparar refeições, atender viajantes e manter uma cozinha funcionando. O trabalho exigia força, resistência e disposição, enquanto o contato diário com diferentes pessoas ensinou você a lidar com situações inesperadas."
     },
     {
